@@ -1,0 +1,199 @@
+tabelas:
+  # =============================================
+  # FONTES (sistemas transacionais de origem)
+  # =============================================
+  - id: fonte.winthor_pedidos
+    nome: winthor_pedidos_raw
+    camada: fonte
+    sistema_fonte: Winthor SQL Server
+    descricao: "Pedidos de venda do ERP Winthor (Dismelo/Rio Piranhas)"
+    campos: [id_pedido, id_cliente, id_produto, dt_emissao, vl_bruto, qt_pedido]
+    depende_de: []
+
+  - id: fonte.winthor_clientes
+    nome: winthor_clientes_raw
+    camada: fonte
+    sistema_fonte: Winthor SQL Server
+    descricao: "Cadastro de clientes do ERP Winthor"
+    campos: [id_cliente, nm_cliente, cpf_cnpj, sg_estado, nm_cidade]
+    depende_de: []
+
+  - id: fonte.salesforce_oportunidades
+    nome: salesforce_oportunidades_raw
+    camada: fonte
+    sistema_fonte: Salesforce CRM
+    descricao: "Oportunidades de venda do CRM Salesforce"
+    campos: [id_oportunidade, id_conta, vl_oportunidade, dt_fechamento, stage]
+    depende_de: []
+
+  - id: fonte.protheus_nfe
+    nome: protheus_nfe_raw
+    camada: fonte
+    sistema_fonte: Protheus ERP (Tiscoski/Braveo)
+    descricao: "Notas Fiscais Eletrônicas do Protheus"
+    campos: [nr_nfe, chave_nfe, id_emitente, vl_total, dt_emissao, cfop]
+    depende_de: []
+
+  - id: fonte.efesus_financeiro
+    nome: efesus_financeiro_raw
+    camada: fonte
+    sistema_fonte: Efesus SQL Server (Oniz)
+    descricao: "Movimentações financeiras do sistema Efesus"
+    campos: [id_lancamento, dt_lancamento, vl_lancamento, tp_lancamento, conta_contabil]
+    depende_de: []
+
+  # =============================================
+  # BRONZE (ingestão raw no BigQuery, sem transformação)
+  # =============================================
+  - id: bronze.pedidos
+    nome: bronze_pedidos
+    camada: bronze
+    sistema_fonte: Winthor SQL Server
+    descricao: "Pedidos raw ingeridos via Airflow (SQLServerToGCSOperator)"
+    campos: [id_pedido, id_cliente, id_produto, dt_emissao, vl_bruto, qt_pedido, _ingestion_ts]
+    depende_de: [fonte.winthor_pedidos]
+
+  - id: bronze.clientes
+    nome: bronze_clientes
+    camada: bronze
+    sistema_fonte: Winthor SQL Server
+    descricao: "Clientes raw ingeridos via Airflow"
+    campos: [id_cliente, nm_cliente, cpf_cnpj, sg_estado, nm_cidade, _ingestion_ts]
+    depende_de: [fonte.winthor_clientes]
+
+  - id: bronze.oportunidades_crm
+    nome: bronze_oportunidades_crm
+    camada: bronze
+    sistema_fonte: Salesforce CRM
+    descricao: "Oportunidades CRM ingeridas via SalesforceToGCSOperator"
+    campos: [id_oportunidade, id_conta, vl_oportunidade, dt_fechamento, stage, _ingestion_ts]
+    depende_de: [fonte.salesforce_oportunidades]
+
+  - id: bronze.nfe
+    nome: bronze_nfe
+    camada: bronze
+    sistema_fonte: Protheus ERP
+    descricao: "NFe raw ingeridas do Protheus"
+    campos: [nr_nfe, chave_nfe, id_emitente, vl_total, dt_emissao, cfop, _ingestion_ts]
+    depende_de: [fonte.protheus_nfe]
+
+  - id: bronze.lancamentos_financeiros
+    nome: bronze_lancamentos_financeiros
+    camada: bronze
+    sistema_fonte: Efesus SQL Server
+    descricao: "Lançamentos financeiros raw do Efesus"
+    campos: [id_lancamento, dt_lancamento, vl_lancamento, tp_lancamento, conta_contabil]
+    depende_de: [fonte.efesus_financeiro]
+
+  # =============================================
+  # SILVER (dados limpos, padronizados, histórico)
+  # =============================================
+  - id: silver.pedidos
+    nome: silver_pedidos
+    camada: silver
+    sistema_fonte: ""
+    descricao: "Pedidos padronizados com deduplicação, tipagem e enriquecimento de filial"
+    campos: [id_pedido, id_filial, id_cliente, id_produto, dt_pedido, vl_pedido, qt_pedido, nr_mes, nr_ano]
+    depende_de: [bronze.pedidos, bronze.clientes]
+
+  - id: silver.clientes
+    nome: silver_clientes
+    camada: silver
+    sistema_fonte: ""
+    descricao: "Clientes padronizados com normalização de CPF/CNPJ e geocodificação"
+    campos: [id_cliente, nm_cliente, tp_documento, sg_estado, nm_cidade, id_filial]
+    depende_de: [bronze.clientes]
+
+  - id: silver.oportunidades
+    nome: silver_oportunidades
+    camada: silver
+    sistema_fonte: ""
+    descricao: "Oportunidades CRM com mapeamento de estágio para código padronizado"
+    campos: [id_oportunidade, id_filial, id_cliente, vl_oportunidade, dt_fechamento, cd_estagio]
+    depende_de: [bronze.oportunidades_crm, silver.clientes]
+
+  - id: silver.faturamento
+    nome: silver_faturamento
+    camada: silver
+    sistema_fonte: ""
+    descricao: "Faturamento consolidado de NFe com validação CFOP e deduplic por chave"
+    campos: [chave_nfe, id_filial, id_emitente, vl_total, dt_emissao, tp_cfop, nr_mes, nr_ano]
+    depende_de: [bronze.nfe, silver.clientes]
+
+  - id: silver.financeiro
+    nome: silver_financeiro
+    camada: silver
+    sistema_fonte: ""
+    descricao: "Lançamentos financeiros padronizados com classificação contábil"
+    campos: [id_lancamento, id_filial, dt_lancamento, vl_lancamento, tp_lancamento, conta_contabil, nr_mes, nr_ano]
+    depende_de: [bronze.lancamentos_financeiros]
+
+  # =============================================
+  # GOLD (tabelas analíticas para consumo)
+  # =============================================
+  - id: gold.fato_pedido
+    nome: fato_pedido
+    camada: gold
+    sistema_fonte: ""
+    descricao: "Tabela fato de pedidos de venda (particionada por dt_pedido)"
+    campos: [id_pedido, id_filial, id_cliente, id_produto, id_vendedor, dt_pedido, vl_pedido, qt_pedido, sk_data]
+    depende_de: [silver.pedidos, gold.dim_filial, gold.dim_cliente, gold.dim_produto]
+
+  - id: gold.fato_faturamento
+    nome: fato_faturamento
+    camada: gold
+    sistema_fonte: ""
+    descricao: "Tabela fato de faturamento por NFe (particionada por dt_emissao)"
+    campos: [chave_nfe, id_filial, id_cliente, vl_total, dt_emissao, tp_cfop, sk_data]
+    depende_de: [silver.faturamento, gold.dim_filial, gold.dim_cliente]
+
+  - id: gold.fato_financeiro
+    nome: fato_financeiro
+    camada: gold
+    sistema_fonte: ""
+    descricao: "Tabela fato financeira consolidada (particionada por dt_lancamento)"
+    campos: [id_lancamento, id_filial, dt_lancamento, vl_lancamento, tp_lancamento, conta_contabil]
+    depende_de: [silver.financeiro, gold.dim_filial]
+
+  - id: gold.dim_filial
+    nome: dim_filial
+    camada: gold
+    sistema_fonte: ""
+    descricao: "Dimensão de filiais/investidas do Grupo Braveo"
+    campos: [id_filial, nm_filial, nm_investida, sg_estado, nm_cidade, fl_ativa]
+    depende_de: [silver.clientes]
+
+  - id: gold.dim_cliente
+    nome: dim_cliente
+    camada: gold
+    sistema_fonte: ""
+    descricao: "Dimensão de clientes consolidada de todos os sistemas"
+    campos: [id_cliente, nm_cliente, tp_documento, sg_estado, nm_cidade, id_filial]
+    depende_de: [silver.clientes]
+
+  - id: gold.dim_produto
+    nome: dim_produto
+    camada: gold
+    sistema_fonte: ""
+    descricao: "Dimensão de produtos com categorização e preço sugerido"
+    campos: [id_produto, nm_produto, nm_categoria, nm_marca, vl_preco_sugerido]
+    depende_de: [silver.pedidos]
+
+  # =============================================
+  # DATASMARTS (cubos para BI / Looker Studio)
+  # =============================================
+  - id: datasmart.comercial
+    nome: datasmart_torre_comercial_braveo
+    camada: datasmart
+    sistema_fonte: ""
+    descricao: "Datasmart comercial: pedidos, faturamento, oportunidades CRM por filial"
+    campos: []
+    depende_de: [gold.fato_pedido, gold.fato_faturamento, gold.dim_filial, gold.dim_cliente, gold.dim_produto]
+
+  - id: datasmart.financeiro
+    nome: datasmart_torre_financeira_controladoria_braveo
+    camada: datasmart
+    sistema_fonte: ""
+    descricao: "Datasmart financeiro: DRE, fluxo de caixa, resultado por investida"
+    campos: []
+    depende_de: [gold.fato_financeiro, gold.fato_faturamento, gold.dim_filial]
